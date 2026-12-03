@@ -295,17 +295,42 @@
         {
           "multiple": false,
           "condition": {
-            "$type": "Beyond.Gameplay.GameConditionServerPlaceHolder, Gameplay.Beyond",
-            "uniqueId": "78a5a894",
+            "$type": "Beyond.Gameplay.CombineCondition, Gameplay.Beyond",
+            "uniqueId": "30ff2c52",
             "useCurrentScope": false,
             "scopeMask": 1,
             "useGraphScope": true,
-            "_comparer": {
-              "constValue": 0
-            },
-            "_progressToCompare": {
-              "constValue": 1
-            }
+            "conditionEvalString": "{0} or {1}",
+            "subConditions": [
+              {
+                "$type": "Beyond.Gameplay.CheckLevelScriptStageReachMax, Gameplay.Beyond",
+                "uniqueId": "78a5a894",
+                "useCurrentScope": false,
+                "scopeMask": 1,
+                "useGraphScope": true,
+                "levelId": {
+                  "constValue": "map02_lv011"
+                },
+                "scriptId": {
+                  "constValue": {
+                    "scriptId": 42200090037
+                  }
+                }
+              },
+              {
+                "$type": "Beyond.Gameplay.ReachDestination, Gameplay.Beyond",
+                "uniqueId": "ec5715d9",
+                "useCurrentScope": false,
+                "scopeMask": 1,
+                "useGraphScope": true,
+                "_areaId": {
+                  "constValue": "c40m2_016"
+                },
+                "_mapId": {
+                  "constValue": "map02_lv011"
+                }
+              }
+            ]
           },
           "description": {
             "key": "objective_c40m2_31_001"
