@@ -165,6 +165,15 @@ local OP_RESULT_HANDLERS = {
 
 
 
+local SHOP_OP_APPLY_WITHOUT_PENDING = {
+    [OpType.BuyGoods] = true,
+    [OpType.SetShopItemPin] = true,
+    [OpType.RefreshShop] = true,
+    [OpType.FinishShop] = true,
+}
+
+
+
 
 
 
@@ -220,6 +229,12 @@ CardGameBlackjackSystem.m_deferExitHudStartTime = HL.Field(HL.Number) << 0
 CardGameBlackjackSystem.m_isDeferExitHudTimeoutReported = HL.Field(HL.Boolean) << false
 
 
+CardGameBlackjackSystem.m_deferExitShopUpdateKey = HL.Field(HL.Number) << -1
+CardGameBlackjackSystem.m_deferExitShopStartTime = HL.Field(HL.Number) << 0
+
+CardGameBlackjackSystem.m_isDeferExitShopTimeoutReported = HL.Field(HL.Boolean) << false
+
+
 
 
 
@@ -251,6 +266,7 @@ CardGameBlackjackSystem.m_hudShownPoints = HL.Field(HL.Table)
 CardGameBlackjackSystem.m_mirrorMembers = HL.Field(HL.Table)
 
 CardGameBlackjackSystem.m_mirrorGlobal = HL.Field(HL.Any)
+
 
 
 
@@ -453,6 +469,7 @@ end
 
 CardGameBlackjackSystem.OnRelease = HL.Override() << function(self)
     self:_UnregisterGameplayMessages()
+    self:_ClearDeferExitShopUpdate()
     self:_CloseHud()
     if self.scene then
         self.scene:Unload()
@@ -742,8 +759,7 @@ CardGameBlackjackSystem._SetClientPhase = HL.Method(HL.String) << function(self,
         
         self:_ClearEffectReportInfoAndNotifyHide()
     end
-    if phase == CLIENT_PHASE.RoundSettle
-        or phase == CLIENT_PHASE.FinalSettle
+    if phase == CLIENT_PHASE.FinalSettle
         or phase == CLIENT_PHASE.Shop
     then
         self:_ClosePlayerGameInfo()
@@ -967,8 +983,6 @@ CardGameBlackjackSystem._OnBlackjackNotify = HL.Method(HL.Opt(HL.Any)) << functi
     local item = {
         seqId = seqId,
         batch = batch,
-        
-        
         recvTime = self:_GetCountDownNow(),
         queueIndex = self.m_notifyEnqueueIndex,
     }
@@ -1008,8 +1022,9 @@ CardGameBlackjackSystem._OnBlackjackOpResult = HL.Method(HL.Opt(HL.Any)) << func
 
     local opType, _, errCode = unpack(arg)
     
+    
     local isMine, opArg = self:_TakePendingOp(opType)
-    if isMine then
+    if isMine or (errCode == 0 and SHOP_OP_APPLY_WITHOUT_PENDING[opType]) then
         local handler = OP_RESULT_HANDLERS[opType]
         if handler ~= nil then
             self[handler](self, opArg, errCode)
@@ -1027,6 +1042,7 @@ end
 
 
 CardGameBlackjackSystem._PlayBatch = HL.Method(HL.Table, HL.Function) << function(self, item, finish)
+    item.playTime = self:_GetCountDownNow()
     if item.queueIndex == self.m_catchUpIndex then
         
         
@@ -1323,6 +1339,7 @@ CardGameBlackjackSystem._PlayNotifyPresentation = HL.Method(HL.Table, HL.Functio
             self:_RefreshHud()
         end)
         self:_CloseRoundSettle(true)    
+        self:_ClosePlayerGameInfo()
         self:_PlayRoundStartPresentation(onDone)
 
     elseif notifyType == NotifyType.EndGameRound then
@@ -1641,7 +1658,6 @@ end
 
 
 
-
 CardGameBlackjackSystem._PlayEffects = HL.Method(HL.Table, HL.Function) << function(self, item, onDone)
     local queue = self.m_effectQueue
     local effects = item.batch.effects
@@ -1650,7 +1666,7 @@ CardGameBlackjackSystem._PlayEffects = HL.Method(HL.Table, HL.Function) << funct
             local effect = effects[i]
             local effectData = item.effectData[i + 1]
             queue:Enqueue(function(qFinish)
-                self:_PlayEffectPayload(effect, effectData, item.recvTime, qFinish)
+                self:_PlayEffectPayload(effect, effectData, qFinish)
             end)
         end
     end
@@ -1665,8 +1681,8 @@ end
 
 
 
-CardGameBlackjackSystem._PlayEffectPayload = HL.Method(HL.Any, HL.Table, HL.Number, HL.Function)
-        << function(self, effect, effectData, recvTime, onDone)
+CardGameBlackjackSystem._PlayEffectPayload = HL.Method(HL.Any, HL.Table, HL.Function)
+        << function(self, effect, effectData, onDone)
     if self.m_clientPhase == CLIENT_PHASE.RoundEndWait then
         self.m_aniQueue:EnqueueFinallyAction(function()
             self:_ApplyEffectDisplay(effect, effectData, true)
@@ -1718,7 +1734,7 @@ CardGameBlackjackSystem._PlayEffectPayload = HL.Method(HL.Any, HL.Table, HL.Numb
         elseif kind == EffectKind.CloneCard then
             self:_PlayEffectPayloadCreateCard(effect, effectData)
         elseif kind == EffectKind.ChooseDraw then
-            self:_PlayEffectPayloadChooseDraw(effect, recvTime)
+            self:_PlayEffectPayloadChooseDraw(effect)
         elseif kind == EffectKind.SetHandCap then
             
         elseif kind == EffectKind.SubPointsByCap then
@@ -1726,7 +1742,7 @@ CardGameBlackjackSystem._PlayEffectPayload = HL.Method(HL.Any, HL.Table, HL.Numb
         elseif kind == EffectKind.FuseUnenhancedNumbers then
             self:_PlayEffectPayloadFuseUnenhancedNumbers(effect)
         elseif kind == EffectKind.ChooseWhetherDiscard then
-            self:_PlayEffectPayloadChooseWhetherDiscard(effect, recvTime)
+            self:_PlayEffectPayloadChooseWhetherDiscard(effect)
         elseif kind == EffectKind.ChooseAttribute then
             
         elseif kind == EffectKind.ChooseDrawResult then
@@ -2767,10 +2783,10 @@ end
 
 
 
-CardGameBlackjackSystem._PlayEffectPayloadChooseDraw = HL.Method(HL.Any, HL.Number) << function(self, effect, recvTime)
+CardGameBlackjackSystem._PlayEffectPayloadChooseDraw = HL.Method(HL.Any) << function(self, effect)
     
     self:_BindEffectReportToChoose(effect)
-    self:_SetOtherChoosing(effect, recvTime)
+    self:_SetOtherChoosing(effect)
 end
 
 CardGameBlackjackSystem._PlayEffectPayloadChooseDrawResult = HL.Method(HL.Any) << function(self, effect)
@@ -2782,9 +2798,9 @@ end
 
 
 
-CardGameBlackjackSystem._PlayEffectPayloadChooseWhetherDiscard = HL.Method(HL.Any, HL.Number) << function(self, effect, recvTime)
+CardGameBlackjackSystem._PlayEffectPayloadChooseWhetherDiscard = HL.Method(HL.Any) << function(self, effect)
     self:_ShowDiscardChooseEffectReport(effect)
-    self:_SetOtherChoosing(effect, recvTime)
+    self:_SetOtherChoosing(effect)
 end
 
 CardGameBlackjackSystem._PlayEffectPayloadChooseWhetherDiscardResult = HL.Method(HL.Any) << function(self, effect)
@@ -2807,7 +2823,7 @@ end
 
 
 
-CardGameBlackjackSystem._SetOtherChoosing = HL.Method(HL.Any, HL.Number) << function(self, effect, recvTime)
+CardGameBlackjackSystem._SetOtherChoosing = HL.Method(HL.Any) << function(self, effect)
     local memberId = effect.targetMemberId
     if self:_IsSelfMemberId(memberId) then
         return
@@ -2817,7 +2833,7 @@ CardGameBlackjackSystem._SetOtherChoosing = HL.Method(HL.Any, HL.Number) << func
     self.m_otherChoosing = {
         key = EFFECT_KIND_TO_CHOOSE_KEY[payload.kind],
         memberId = memberId,
-        deadline = total > 0 and recvTime + total or nil,
+        deadline = total > 0 and self:_GetCountDownNow() + total or nil,
         total = total,
     }
     local ctrl = self:_GetHudCtrl()
@@ -4584,16 +4600,85 @@ CardGameBlackjackSystem._CloseShopPhaseUI = HL.Method(HL.String, HL.String, HL.O
         << function(self, ownPhase, closedPhase, isExitFast)
     
     self:_FastForwardPresentation()
+    
+    self:_CloseShop(isExitFast)
+    if self.m_clientPhase == ownPhase then
+        self:_SetClientPhase(closedPhase)
+    end
+end
+
+
+
+CardGameBlackjackSystem._CloseShop = HL.Method(HL.Opt(HL.Boolean)) << function(self, isExitFast)
+    local isPlayerInfoOpen = PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackPlayerGameInfo)
+    local isShopOpen = PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackShopMain)
+    if not isPlayerInfoOpen and not isShopOpen then
+        self:_ClearDeferExitShopUpdate()
+        return
+    end
+
+    if PhaseManager:IsInPhaseTransition() then
+        self:_DeferExitShop()
+        return
+    end
+
+    
+    self:_ClosePlayerGameInfo()
     if PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackShopMain) then
-        
-        
         if isExitFast or not PhaseManager:PopPhase(PhaseId.CardGameBlackjackShopMain) then
             PhaseManager:ExitPhaseFast(PhaseId.CardGameBlackjackShopMain)
         end
     end
-    if self.m_clientPhase == ownPhase then
-        self:_SetClientPhase(closedPhase)
+    self:_ClearDeferExitShopUpdate()
+end
+
+
+CardGameBlackjackSystem._DeferExitShop = HL.Method() << function(self)
+    if self.m_deferExitShopUpdateKey > 0 then
+        return
     end
+    self.m_deferExitShopStartTime = Time.unscaledTime
+    self.m_isDeferExitShopTimeoutReported = false
+    self.m_deferExitShopUpdateKey = LuaUpdate:Add("Tick", function()
+        self:_TryDeferExitShop()
+    end)
+end
+
+CardGameBlackjackSystem._TryDeferExitShop = HL.Method() << function(self)
+    local isPlayerInfoOpen = PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackPlayerGameInfo)
+    local isShopOpen = PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackShopMain)
+    if not isPlayerInfoOpen and not isShopOpen then
+        self:_ClearDeferExitShopUpdate()
+        return
+    end
+    
+    if not PhaseManager:IsInPhaseTransition() then
+        if isPlayerInfoOpen then
+            PhaseManager:ExitPhaseFast(PhaseId.CardGameBlackjackPlayerGameInfo)
+        end
+        if isShopOpen then
+            PhaseManager:ExitPhaseFast(PhaseId.CardGameBlackjackShopMain)
+        end
+        if not PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackPlayerGameInfo)
+                and not PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackShopMain) then
+            self:_ClearDeferExitShopUpdate()
+            return
+        end
+    end
+    
+    if not self.m_isDeferExitShopTimeoutReported and Time.unscaledTime - self.m_deferExitShopStartTime > 5 then
+        self.m_isDeferExitShopTimeoutReported = true
+        logger.error("CardGameBlackjackSystem 商店补关超时，转场一直没结束, topPhase="
+                .. PhaseManager:GetTopPhaseName()
+                .. ", inTransition=" .. tostring(PhaseManager:IsInPhaseTransition()))
+    end
+end
+
+CardGameBlackjackSystem._ClearDeferExitShopUpdate = HL.Method() << function(self)
+    if self.m_deferExitShopUpdateKey > 0 then
+        LuaUpdate:Remove(self.m_deferExitShopUpdateKey)
+    end
+    self.m_deferExitShopUpdateKey = -1
 end
 
 
@@ -4762,6 +4847,9 @@ end
 CardGameBlackjackSystem.OnShopMainExitShop = HL.Method() << function(self)
     if self:GetChooseTopKey() == CardGameBlackjackUtils.CHOOSE_KEY.Shop then
         self:_OnShopFinish()
+    elseif self:GetShopUIChoose() == nil then
+        
+        self:_CloseShop(false)
     end
 end
 
@@ -4923,6 +5011,7 @@ end
 
 
 CardGameBlackjackSystem._OpenInitialRelicWindow = HL.Method(HL.Table).Return(HL.Boolean) << function(self, entry)
+    self:_ClearDeferExitShopUpdate()
     if self:FindChoose(CardGameBlackjackUtils.CHOOSE_KEY.Shop) ~= nil then
         
         logger.error("CardGameBlackjackSystem._OpenInitialRelicWindow: 商店窗口还在栈上")
@@ -5219,6 +5308,7 @@ end
 
 
 CardGameBlackjackSystem._OpenShopWindow = HL.Method(HL.Table).Return(HL.Boolean) << function(self, entry)
+    self:_ClearDeferExitShopUpdate()
     
     self.m_spectateCountDown = nil
     if self.m_effectReportInfo ~= nil then
@@ -5363,7 +5453,7 @@ end
 
 
 
-CardGameBlackjackSystem._OnShopBuyGoodsResult = HL.Method(HL.Number, HL.Number) << function(self, index, errCode)
+CardGameBlackjackSystem._OnShopBuyGoodsResult = HL.Method(HL.Opt(HL.Any, HL.Number)) << function(self, index, errCode)
     if errCode ~= 0 then
         logger.info("CardGameBlackjackSystem 购买被拒绝, index=" .. tostring(index)
                 .. ", errCode=" .. tostring(errCode))
@@ -5443,7 +5533,7 @@ CardGameBlackjackSystem._OnShopPinItem = HL.Method(HL.Number) << function(self, 
     end, index)
 end
 
-CardGameBlackjackSystem._OnShopSetPinResult = HL.Method(HL.Number, HL.Number) << function(self, index, errCode)
+CardGameBlackjackSystem._OnShopSetPinResult = HL.Method(HL.Opt(HL.Any, HL.Number)) << function(self, index, errCode)
     if errCode ~= 0 then
         logger.info("CardGameBlackjackSystem pin 被拒绝, index=" .. tostring(index)
                 .. ", errCode=" .. tostring(errCode))
@@ -6056,6 +6146,9 @@ local HUD_CHOOSE_KEYS = {
 }
 
 
+local HUD_CHOOSE_TIMEOUT_AUTO_SELECT_DELAY = 1
+
+
 CardGameBlackjackSystem._GetHudChooseEntry = HL.Method().Return(HL.Opt(HL.Table)) << function(self)
     for i = #self.m_chooseStack, 1, -1 do
         local entry = self.m_chooseStack[i]
@@ -6139,6 +6232,37 @@ end
 
 
 
+CardGameBlackjackSystem._TryAutoChooseHudTimeout = HL.Method() << function(self)
+    if self:_IsNewbieGuideRoom() then
+        return
+    end
+
+    local top = self.m_chooseStack[#self.m_chooseStack]
+    if top == nil or not top.opened or top.autoChosen or top.deadline == nil then
+        return
+    end
+    if not HUD_CHOOSE_KEYS[top.key] then
+        return
+    end
+    if self:_GetCountDownNow() < top.deadline + HUD_CHOOSE_TIMEOUT_AUTO_SELECT_DELAY then
+        return
+    end
+    if self:_IsWaitingOpResult() or self:IsPhaseEntering() then
+        return
+    end
+
+    top.autoChosen = true
+    if top.key == CardGameBlackjackUtils.CHOOSE_KEY.PreviewCard then
+        logger.info("CardGameBlackjackSystem 观星选择超时保底自动选第一张, seqId=" .. tostring(top.item.seqId))
+        self:_SendChoosePreviewCard(1)
+    elseif top.key == CardGameBlackjackUtils.CHOOSE_KEY.DestroyCard then
+        logger.info("CardGameBlackjackSystem 回溯选择超时保底自动保留, seqId=" .. tostring(top.item.seqId))
+        self:_SendChooseDestroyCard(false)
+    end
+end
+
+
+
 
 
 
@@ -6160,12 +6284,13 @@ CardGameBlackjackSystem._ClosePreviewCardWindow = HL.Method(HL.Table, HL.Opt(HL.
 end
 
 
-CardGameBlackjackSystem._SendChoosePreviewCard = HL.Method() << function(self)
+CardGameBlackjackSystem._SendChoosePreviewCard = HL.Method(HL.Opt(HL.Number)) << function(self, cardIndex)
     local entry = self:_GetActiveChoose(CardGameBlackjackUtils.CHOOSE_KEY.PreviewCard)
     if entry == nil or self:_IsWaitingOpResult() then
         return
     end
-    local card = self:_GetChooseCard(entry, entry.ui.selectedIndex)
+    local targetIndex = cardIndex or entry.ui.selectedIndex
+    local card = self:_GetChooseCard(entry, targetIndex)
     if card == nil then
         return
     end
@@ -6261,6 +6386,7 @@ CardGameBlackjackSystem._PlayRoundSettlePresentation = HL.Method(HL.Table, HL.Fu
             end
             finish()
         end
+        self:_ClosePlayerGameInfo()
         UIManager:Open(ROUND_SETTLE_PANEL_ID, arg)
     end)
     self.m_aniQueue:EnqueueFinallyAction(function()
@@ -6545,10 +6671,7 @@ CardGameBlackjackSystem._OpenEarlyLeaveFinalSettle = HL.Method() << function(sel
     self:_StopOtherChoosing()
     self:_ClearDealAniUpdate()
     self:_CloseRoundSettle(true)
-    self:_ClosePlayerGameInfo()
-    if PhaseManager:IsOpenAndValid(PhaseId.CardGameBlackjackShopMain) then
-        PhaseManager:ExitPhaseFast(PhaseId.CardGameBlackjackShopMain)
-    end
+    self:_CloseShop(true)
     self:_OpenPhaseWithEnterGate(FINAL_SETTLE_PHASE_ID, arg)
 end
 
@@ -6757,13 +6880,14 @@ end
 
 
 
+
 CardGameBlackjackSystem._CalcChooseDeadline = HL.Method(HL.Table).Return(HL.Opt(HL.Number))
         << function(self, item)
     local timeoutMs = item.batch.responseTimeoutMs
     if timeoutMs == nil or timeoutMs <= 0 then
         return nil
     end
-    return item.recvTime + timeoutMs / 1000
+    return (item.playTime or item.recvTime) + timeoutMs / 1000
 end
 
 
@@ -6856,6 +6980,7 @@ CardGameBlackjackSystem._TickCountDown = HL.Method() << function(self)
     self:_SetCountDownUI(remain, self.m_countDownTotal)
     self:_RefreshHudPlayerOptInfo(1)
     self:_TryPlayCountDownWarningAudio(remain)
+    self:_TryAutoChooseHudTimeout()
 end
 
 
@@ -7805,14 +7930,7 @@ end
 
 
 CardGameBlackjackSystem._IsInBattlePhase = HL.Method().Return(HL.Boolean) << function(self)
-    local globalState = self.m_mirrorGlobal
-    if globalState == nil or globalState.gamePhase ~= CS.Proto.BLACKJACK_V1D7_GAME_PHASE.InRound then
-        return false
-    end
-    local roundPhase = globalState.roundPhase
-    return roundPhase == CS.Proto.BLACKJACK_V1D7_ROUND_PHASE.FirstTurn
-            or roundPhase == CS.Proto.BLACKJACK_V1D7_ROUND_PHASE.NormalTurn
-            or roundPhase == CS.Proto.BLACKJACK_V1D7_ROUND_PHASE.ShowCard
+    return self.m_clientPhase == CLIENT_PHASE.Battle
 end
 
 
@@ -7862,6 +7980,9 @@ CardGameBlackjackSystem._BuildPlayerGameInfoArg = HL.Method(HL.Number).Return(HL
         return nil
     end
 
+    local isGameOut = mirror.hp <= 0
+    
+    local useInGamePoints = self.m_clientPhase == CLIENT_PHASE.Battle and not isGameOut
     local relicInfos, extraRelicNum = self:_BuildPlayerGameInfoRelicInfos(mirror)
     local displayInfo = self:_BuildMemberDisplayInfo(seat.memberId)
     return {
@@ -7878,10 +7999,10 @@ CardGameBlackjackSystem._BuildPlayerGameInfoArg = HL.Method(HL.Number).Return(HL
         curHp = mirror.hp,
         maxHp = Tables.cardGameBlackjackConst.initialHp,
         curMoney = mirror.gold,
-        curPoint = mirror.points,
-        maxPoint = mirror.scoreCap,
-        isGameOut = mirror.hp <= 0,
-        extraPoint = mirror.additionalPoints,
+        curPoint = useInGamePoints and mirror.points or 0,
+        maxPoint = useInGamePoints and mirror.scoreCap or mirror.outScoreCap,
+        isGameOut = isGameOut,
+        extraPoint = useInGamePoints and mirror.additionalPoints or mirror.outAdditionalPoints,
         
         relicInfos = relicInfos,
         relicNum = #relicInfos,

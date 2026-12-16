@@ -462,7 +462,6 @@ CardGameBlackjackShopMainCtrl.PlayCardChangeAni = HL.Method(HL.Table, HL.Table, 
 end
 
 
-
 CardGameBlackjackShopMainCtrl._PlayCardChangeFlyCards = HL.Method(HL.Any, HL.Boolean, HL.Opt(HL.Function))
     << function(self, cache, toDeck, onPlayEnd)
     local cardCount = cache:GetCount()
@@ -472,7 +471,8 @@ CardGameBlackjackShopMainCtrl._PlayCardChangeFlyCards = HL.Method(HL.Any, HL.Boo
         end
         return
     end
-    local remain = cardCount
+    
+    local remain = cardCount * 2
     local function onOneEnd()
         remain = remain - 1
         if remain <= 0 and onPlayEnd then
@@ -482,7 +482,7 @@ CardGameBlackjackShopMainCtrl._PlayCardChangeFlyCards = HL.Method(HL.Any, HL.Boo
     local iconDeckRect = self.view.deckNode.iconDeck.rectTransform
     for index = 1, cardCount do
         local cell = cache:Get(index)
-        cell:PlayPokerFaceFlipAni(toDeck)
+        cell:PlayPokerFaceFlipAni(toDeck, onOneEnd)
         if toDeck then
             cell:PlayMovePokerRootTo(iconDeckRect, Vector2.zero, onOneEnd)
         else

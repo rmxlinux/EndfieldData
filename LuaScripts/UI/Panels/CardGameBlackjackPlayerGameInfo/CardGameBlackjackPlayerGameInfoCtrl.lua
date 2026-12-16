@@ -214,7 +214,7 @@ end
 CardGameBlackjackPlayerGameInfoCtrl.RefreshGameInfoExtraPointNum = HL.Method(HL.Number) << function(self, num)
     local pointNode = self.view.gameInfoNode.pointNode
     pointNode.extraPointNumTxt.text = CardGameUtils.GetNumDeltaText(num)
-    pointNode.stateController:SetState(num <= 0 and "HasExtraPoint" or "NoExtraPoint")
+    pointNode.stateController:SetState(num ~= 0 and "HasExtraPoint" or "NoExtraPoint")
 end
 
 
